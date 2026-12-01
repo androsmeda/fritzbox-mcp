@@ -1,0 +1,11 @@
+# What this repo provides to the rest of the stack. Only ids and names here: no addresses, no secrets.
+repo = "fritzbox-mcp"
+reviewed = 2026-12-01
+public = true
+
+[[provides]]
+id = "fritzbox-mcp.server"
+rev = 1
+what = "An MCP server for a FRITZ!Box router over TR-064: ten tools, reads plus a two-step plan and apply for changes; published as a container image per commit"
+doc = "README.md"
+live = "the image tag of the running container"
