@@ -1,6 +1,6 @@
 """Run a server over stdio (default) or, for the gateway, over streamable HTTP.
 
-MCP_TRANSPORT=stdio (default): what Claude Code starts on the PC. Nothing changes.
+MCP_TRANSPORT=stdio (default): what a local MCP client starts. Nothing changes.
 MCP_TRANSPORT=http: a container behind Context Forge. Then
  - MCP_HTTP_TOOLS=read (default): only tools annotated read_only_hint=True and not open_world_hint=True are
    served, minus the *_plan/*_apply/*_revert pipeline; every other tool is removed before the server starts, so a

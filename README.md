@@ -1,6 +1,6 @@
 # fritzbox-mcp
 
-An MCP server for a FRITZ!Box router. It talks TR-064 (SOAP over HTTPS on port 49443, with digest auth) and gives a model ten tools: reads for the line, devices, mesh, Wi-Fi and port forwards, and a two-step plan and apply for changes. It runs over stdio for a local client such as Claude Code, or over streamable HTTP behind an MCP gateway.
+An MCP server for a FRITZ!Box router. It talks TR-064 (SOAP over HTTPS on port 49443, with digest auth) and gives a model ten tools: reads for the line, devices, mesh, Wi-Fi and port forwards, and a two-step plan and apply for changes. It runs over stdio for a local MCP client, or over streamable HTTP behind an MCP gateway.
 
 ## Tools
 
@@ -35,7 +35,7 @@ On fiber models, `GetCommonLinkProperties` reports the line as 1 Mbit/s. `fritzb
 | `reboot` | Restarts the box; the home network is down for about 3 minutes |
 | `call` | Any other TR-064 action, checked against the service's own action list. Actions named Delete or Remove count as removals |
 
-Removals need `FRITZ_MCP_DELETE=1`. Everything else needs only the apply, which a client like Claude Code asks you to approve. The plan warns when a change can cut the model's own connection (reboot, reconnect, Wi-Fi off) or hits a device listed in `FRITZ_MCP_KEY_HOSTS`. Every plan and apply goes to an audit log in the state directory.
+Removals need `FRITZ_MCP_DELETE=1`. Everything else needs only the apply, which your MCP client should ask you to approve. The plan warns when a change can cut the model's own connection (reboot, reconnect, Wi-Fi off) or hits a device listed in `FRITZ_MCP_KEY_HOSTS`. Every plan and apply goes to an audit log in the state directory.
 
 ## FRITZ!Box user
 
@@ -57,13 +57,7 @@ On Windows, a variable set with `setx` is read from the registry, so a running c
 
 ## Running it locally
 
-With [uv](https://docs.astral.sh/uv/), in Claude Code:
-
-```sh
-claude mcp add fritzbox --env FRITZ_USER=mcp --env FRITZ_PASSWORD=... -- uvx --from git+https://github.com/androsmeda/fritzbox-mcp fritzbox-mcp
-```
-
-Or in a client's JSON config:
+With [uv](https://docs.astral.sh/uv/) installed, add this to your MCP client's config:
 
 ```json
 "fritzbox": {

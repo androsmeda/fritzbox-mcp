@@ -5,7 +5,7 @@ import re
 
 import httpx
 
-USER, PASSWORD = "claude", "fritz-pass-1234"
+USER, PASSWORD = "mcp", "fritz-pass-1234"
 WLAN_KEY = "supersecretwifikey99"
 
 SERVICES = ["DeviceInfo:1", "DeviceConfig:1", "LANHostConfigManagement:1", "WANCommonInterfaceConfig:1", "WANIPConnection:1",

@@ -30,7 +30,7 @@ class Fritz:
     def __init__(self, cfg: Config, transport: httpx.BaseTransport | None = None):
         if not cfg.configured:
             raise ToolFailure("FRITZ!Box is not configured", cause="FRITZ_USER or FRITZ_PASSWORD is missing in this MCP server's environment",
-                              retry="no", stop="set them in the user environment, restart Claude Code")
+                              retry="no", stop="set them in the user environment, restart the MCP client")
         register_secret(cfg.password)
         self.cfg = cfg
         # the box sits on the LAN with a self-signed certificate, so it isn't verified
