@@ -1,0 +1,17 @@
+# Copied from androsmeda/ci templates/ci.yml. Runs the shared baseline (androsmeda/ci) on every pull request
+# and on pushes to the main branches. Set test-command to the repo's own tests, or leave it empty.
+name: baseline
+
+on:
+  pull_request:
+  push:
+    branches: [main, master, dev]
+
+permissions:
+  contents: read
+
+jobs:
+  baseline:
+    uses: androsmeda/ci/.github/workflows/baseline.yml@main
+    with:
+      test-command: ""
