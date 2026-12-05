@@ -1,6 +1,7 @@
 import json
 
 import pytest
+
 from fritzbox_mcp.core.audit import AuditLog
 from fritzbox_mcp.core.plans import PlanStore
 from fritzbox_mcp.core.redact import redact, redact_text, register_secret

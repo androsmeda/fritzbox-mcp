@@ -2,12 +2,20 @@
 import json
 
 import pytest
-from fake_fritz import PASSWORD as TOKEN, USER, FakeFritz
+from fake_fritz import PASSWORD as TOKEN
+from fake_fritz import USER, FakeFritz
+from starlette.testclient import TestClient
+
 from fritzbox_mcp.config import Config
-from fritzbox_mcp.core.serve import BearerAuth, SetupError, http_app, read_only_tools, serve
+from fritzbox_mcp.core.serve import (
+    BearerAuth,
+    SetupError,
+    http_app,
+    read_only_tools,
+    serve,
+)
 from fritzbox_mcp.server import build
 from fritzbox_mcp.service import Service
-from starlette.testclient import TestClient
 
 GW = "Gw7tK2pQ9xVb4mN8rL3sH6cJ1dF5zY0aEu"   # the gateway's bearer token in these tests (36 chars)
 HOST = "fritzbox-mcp:8000"

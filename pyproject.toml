@@ -31,3 +31,7 @@ packages = ["fritzbox_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+# the server deliberately turns any unexpected error into a tool result
+ignore = ["BLE001", "SIM115", "SIM117", "RUF015"]

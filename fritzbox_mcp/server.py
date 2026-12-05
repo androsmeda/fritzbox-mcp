@@ -10,10 +10,11 @@ from typing import Any
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
-from fritzbox_mcp.core.serve import serve
+
 from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.core.redact import redact
 from fritzbox_mcp.core.result import err
+from fritzbox_mcp.core.serve import serve
 
 from .service import Service
 

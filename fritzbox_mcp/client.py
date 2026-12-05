@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import ssl
 import json
 import re
+import ssl
 import xml.etree.ElementTree as ET
 from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 import httpx
+
 from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.core.redact import MASK, redact, redact_text, register_secret
 
@@ -72,8 +73,8 @@ def check_fields(where: str, d) -> dict[str, str]:
 
 def _mask_json(o):
     if isinstance(o, dict):
-        return {k: (MASK if SECRET.search(str(k)) and o[k] not in (None, "", False, 0) and not isinstance(o[k], (dict, list))
-                    else _mask_json(o[k])) for k, v in o.items()}
+        return {k: (MASK if SECRET.search(str(k)) and v not in (None, "", False, 0) and not isinstance(v, (dict, list))
+                    else _mask_json(v)) for k, v in o.items()}
     if isinstance(o, list):
         return [_mask_json(x) for x in o]
     return o
@@ -109,7 +110,7 @@ def answer(r: httpx.Response) -> dict:
     return out
 
 
-def _verify(cfg: Config, url: str, transport) -> "ssl.SSLContext | bool":
+def _verify(cfg: Config, url: str, transport) -> ssl.SSLContext | bool:
     """False (LAN default), or an SSLContext that trusts only the pinned certificate."""
     if transport is not None or not (cfg.cert_sha256 or cfg.ca_file):
         return False
@@ -220,7 +221,7 @@ class Fritz:
         r = self._send("POST", self.services()[st]["control"], content=env.encode(),
                        headers={"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{st}#{action}"'})
         if r.status_code >= 400:
-            m = re.search(r"<errorCode>(\d+)</errorCode>.*?<errorDescription>([^<]*)", r.text, re.S)
+            m = re.search(r"<errorCode>(\d+)</errorCode>.*?<errorDescription>([^<]*)", r.text, re.DOTALL)
             code = int(m.group(1)) if m else None
             raise ToolFailure(f"FRITZ!Box refused {service} {action}" + (f" (UPnP {code} {m.group(2)})" if m else f" (HTTP {r.status_code})"),
                               cause=UPNP.get(code, "see the UPnP error"), retry="read the state first; do not repeat a change blindly",

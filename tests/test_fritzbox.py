@@ -2,10 +2,11 @@ import json
 
 import pytest
 from fake_fritz import AIN, PASSWORD, URL_SID, USER, WLAN_KEY, FakeFritz
+
 from fritzbox_mcp.config import Config
+from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.server import build
 from fritzbox_mcp.service import Service
-from fritzbox_mcp.core.errors import ToolFailure
 
 
 @pytest.fixture
@@ -265,15 +266,17 @@ def test_certificate_pinning(tmp_path):
     import http.server
     import ssl
     import threading
+
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.x509.oid import NameOID
+
     from fritzbox_mcp.client import Fritz
 
     key = ec.generate_private_key(ec.SECP256R1())
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fritz.box")])
-    now = datetime.datetime.now(datetime.timezone.utc)
+    now = datetime.datetime.now(datetime.UTC)
     cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
             .serial_number(1).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
             .sign(key, hashes.SHA256()))

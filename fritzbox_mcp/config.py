@@ -13,8 +13,8 @@ registry is read too, so a running client needs no restart after `setx`.
   FRITZ_MCP_KEY_HOSTS  optional "ip=name,ip=name": devices whose internet block gets a warning in the plan
 """
 import os
-from urllib.parse import urlsplit
 from dataclasses import dataclass, field
+from urllib.parse import urlsplit
 
 
 def _user_env(name: str) -> str:

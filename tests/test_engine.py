@@ -2,6 +2,7 @@
 import json
 
 import pytest
+
 from fritzbox_mcp.core.engine import Engine, Switch
 from fritzbox_mcp.core.errors import ToolFailure
 
