@@ -1,7 +1,11 @@
 """A small stateful fake of a FRITZ!Box's TR-064 interface: digest challenge, tr64desc.xml, SCPDs, SOAP control URLs,
-and the host and mesh list files."""
+and the host and mesh list files; and of its web interface on the default port: login_sid.lua (PBKDF2, or MD5 with
+md5_login), the AHA interface and data.lua, each needing a valid sid."""
+import hashlib
 import json
 import re
+import secrets
+from urllib.parse import parse_qsl
 
 import httpx
 
@@ -10,7 +14,10 @@ WLAN_KEY = "supersecretwifikey99"
 
 SERVICES = ["DeviceInfo:1", "DeviceConfig:1", "LANHostConfigManagement:1", "WANCommonInterfaceConfig:1", "WANIPConnection:1",
             "Hosts:1", "X_AVM-DE_HostFilter:1", "WLANConfiguration:1", "WLANConfiguration:2", "WLANConfiguration:3", "X_AVM-DE_Dect:1"]
-ACTIONS = {"X_AVM-DE_Dect:1": {"GetNumberOfDectEntries": ([], ["NewNumberOfEntries"]), "X_AVM-DE_SetDectEnable": (["NewEnable"], []),
+URL_SID = "sid=0123456789abcdef"
+AIN = "087610000001"
+ACTIONS = {"DeviceConfig:1": {"Reboot": ([], []), "X_AVM-DE_CreateUrlSID": ([], ["NewX_AVM-DE_UrlSID"])},
+           "X_AVM-DE_Dect:1": {"GetNumberOfDectEntries": ([], ["NewNumberOfEntries"]), "X_AVM-DE_SetDectEnable": (["NewEnable"], []),
                                 "GetGenericDectEntry": (["NewIndex"], ["NewModel"]), "X_AVM-DE_SetDectMode": (["NewMode"], [])}}
 # stateVariable bodies for the SCPD's serviceStateTable; an argument NewX relates to the variable X
 STATE = {"X_AVM-DE_Dect:1": {"Enable": "<dataType>boolean</dataType>",
@@ -60,9 +67,65 @@ class FakeFritz:
                           "NewEnabled": "1", "NewPortMappingDescription": "WireGuard", "NewRemoteHost": ""}]
         self.wlan = {1: {"NewSSID": "Home", "NewEnable": "1"}, 2: {"NewSSID": "Home 5G", "NewEnable": "1"}, 3: {"NewSSID": "Guest", "NewEnable": "0"}}
         self.blocked: set[str] = set()
+        self.sids: set[str] = set()
+        self.logins = 0
+        self.md5_login = False
+        self.switch_on = False
+        self.web_calls: list[tuple[str, str, dict, dict]] = []
         self.transport = httpx.MockTransport(self.handle)
 
+    # -- web interface ---------------------------------------------------------------------
+    def _challenge(self):
+        return "1234567z" if self.md5_login else "2$10$5a1711$10$bd1c3a"
+
+    def _expected(self, ch):
+        if ch.startswith("2$"):
+            _, i1, s1, i2, s2 = ch.split("$")
+            h1 = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), bytes.fromhex(s1), int(i1))
+            return f"{s2}${hashlib.pbkdf2_hmac('sha256', h1, bytes.fromhex(s2), int(i2)).hex()}"
+        return f"{ch}-{hashlib.md5(f'{ch}-{PASSWORD}'.encode('utf-16-le')).hexdigest()}"
+
+    def _session(self, sid, ch=""):
+        return httpx.Response(200, headers={"content-type": "text/xml"},
+                              text=f"<SessionInfo><SID>{sid}</SID><Challenge>{ch}</Challenge><BlockTime>0</BlockTime></SessionInfo>")
+
+    def web(self, req: httpx.Request) -> httpx.Response:
+        path, q = req.url.path, dict(req.url.params)
+        form = dict(parse_qsl(req.content.decode())) if req.method == "POST" else {}
+        self.web_calls.append((req.method, path, q, form))
+        if path == "/login_sid.lua":
+            if req.method == "GET":
+                return self._session("0" * 16, self._challenge())
+            if form.get("username") == USER and form.get("response") == self._expected(self._challenge()):
+                self.logins += 1
+                sid = secrets.token_hex(8)
+                self.sids.add(sid)
+                return self._session(sid)
+            return self._session("0" * 16, self._challenge())
+        if (form.get("sid") if req.method == "POST" else q.get("sid")) not in self.sids:
+            return httpx.Response(403, text="Forbidden")
+        if path == "/webservices/homeautoswitch.lua":
+            cmd = q.get("switchcmd")
+            if cmd == "getswitchlist":
+                return httpx.Response(200, headers={"content-type": "text/plain"}, text=AIN + "\n")
+            if cmd == "getdevicelistinfos":
+                return httpx.Response(200, headers={"content-type": "text/xml"},
+                                      text=f'<devicelist version="1"><device identifier="{AIN}"><name>Lamp</name>'
+                                           f'<switch><state>{int(self.switch_on)}</state></switch></device></devicelist>')
+            if cmd in ("setswitchon", "setswitchoff") and q.get("ain") == AIN:
+                self.switch_on = cmd == "setswitchon"
+                return httpx.Response(200, headers={"content-type": "text/plain"}, text=f"{int(self.switch_on)}\n")
+            return httpx.Response(400, text="bad switchcmd")
+        if path == "/data.lua" and req.method == "POST":
+            return httpx.Response(200, headers={"content-type": "application/json"},
+                                  text=json.dumps({"pid": form.get("page"), "data": {"wlan": {"ssid": "Home", "pskvalue": WLAN_KEY}}}))
+        if path == "/query.lua":
+            return httpx.Response(200, headers={"content-type": "application/json"}, text=json.dumps({"uptime": "7200"}))
+        return httpx.Response(404, text="not found")
+
     def handle(self, req: httpx.Request) -> httpx.Response:
+        if req.url.port in (None, 443):
+            return self.web(req)
         auth = req.headers.get("authorization", "")
         if not auth.startswith("Digest ") or f'username="{USER}"' not in auth:
             return httpx.Response(401, headers={"WWW-Authenticate": 'Digest realm="F!Box SOAP-Auth", nonce="abc123", algorithm=MD5, qop="auth"'})
@@ -79,6 +142,9 @@ class FakeFritz:
                                                 "<Active>1</Active><HostName>nas</HostName><InterfaceType>Ethernet</InterfaceType></Item>"
                                                 "<Item><IPAddress>192.168.178.161</IPAddress><MACAddress>AA:BB:CC:00:01:61</MACAddress><Active>0</Active>"
                                                 "<HostName>plug</HostName><InterfaceType>802.11</InterfaceType><X_AVM-DE_Disallow>1</X_AVM-DE_Disallow></Item></List>")
+            if path == "/igddesc.xml":
+                return httpx.Response(200, headers={"content-type": "text/xml"},
+                                      text='<root xmlns="urn:schemas-upnp-org:device-1-0"><device><friendlyName>FRITZ!Box 5590</friendlyName></device></root>')
             if path == "/meshlist.json":
                 return httpx.Response(200, text=json.dumps({"nodes": [{"device_name": "fritz.box", "device_model": "FRITZ!Box 5590", "mesh_role": "master",
                                                                        "node_interfaces": [{"name": "LAN:1", "type": "LAN", "node_links": [{"cur_data_rate_rx": 1000000}]}]}]}))
@@ -145,6 +211,8 @@ class FakeFritz:
             return _soap(action, st, {})
         if svc == "DeviceConfig" and action == "Reboot":
             return _soap(action, st, {})
+        if svc == "DeviceConfig" and action == "X_AVM-DE_CreateUrlSID":
+            return _soap(action, st, {"NewX_AVM-DE_UrlSID": URL_SID})
         if svc == "X_AVM-DE_Dect":
             return _soap(action, st, {"NewNumberOfEntries": "2"} if action.startswith("Get") else {})
         return _fault(401, "Invalid Action")

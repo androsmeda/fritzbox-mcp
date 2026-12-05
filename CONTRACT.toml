@@ -6,6 +6,6 @@ public = true
 [[provides]]
 id = "fritzbox-mcp.server"
 rev = 1
-what = "An MCP server for a FRITZ!Box router over TR-064: ten tools, reads plus a two-step plan and apply for changes; published as a container image per commit"
+what = "An MCP server for a FRITZ!Box router over TR-064 and its web interface: eleven tools, reads (any TR-064 read action or HTTP GET) plus a two-step plan and apply for changes; published as a container image per commit"
 doc = "README.md"
 live = "the image tag of the running container"

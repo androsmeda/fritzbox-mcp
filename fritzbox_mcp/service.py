@@ -9,7 +9,14 @@ Changes:
   {op: "wake", mac: "AA:BB:CC:DD:EE:FF"}                      Wake-on-LAN
   {op: "reconnect"}                                           drop and redial the internet line (a new public IP if dynamic)
   {op: "reboot"}                                              the whole home network goes down for about 3 minutes
-  {op: "call", service: "X_AVM-DE_Dect", action: "...", args: {NewX: ".."}}    any other TR-064 action
+  {op: "call", service: "X_AVM-DE_Dect", action: "...", args: {NewX: ".."}}    any other TR-064 action; apply returns its answer
+  {op: "http", method: "POST", path: "/data.lua", form: {page: ".."}}   any HTTP request on the box (web interface by default,
+                                                              base "tr064" for the TR-064 port); apply returns the answer
+
+HTTP reads (fritzbox_http_get) are GETs, except: data.lua and login_sid.lua, and the AHA interface
+(/webservices/homeautoswitch.lua) with a switchcmd not starting with "get"; those go through {op: "http"}. An http op
+counts as a removal when "delete" or "remove" appears in its path, a params or form name, or its switchcmd/cmd/action
+value. That is a best-effort reading of AVM's names, not a guarantee.
 """
 from __future__ import annotations
 
@@ -23,10 +30,12 @@ from fritzbox_mcp.core.engine import Engine, Switch
 from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.core.result import ok, warn
 
-from .client import READ, Fritz
+from .client import READ, Fritz, check_fields, check_path
 from .config import Config
 
 MAC = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
+REMOVES = re.compile(r"(?i)delete|remove")
+CMD_KEYS = ("switchcmd", "cmd", "action")
 HOST_COLS = ["IPAddress", "MACAddress", "Active", "HostName", "InterfaceType", "X_AVM-DE_Port", "X_AVM-DE_Speed",
              "X_AVM-DE_Guest", "X_AVM-DE_Disallow"]
 
@@ -35,6 +44,22 @@ def _port(where, v, name) -> int:
     if not isinstance(v, int) or isinstance(v, bool) or not 1 <= v <= 65535:
         raise ToolFailure(f"{where}: {name} must be 1-65535", cause="", retry="no", stop="")
     return v
+
+
+def http_read_refusal(path: str, params: dict) -> str | None:
+    """Why a GET is not a read (it then goes through the plan op), or None."""
+    p = path.lower().rstrip("/")
+    last = p.rsplit("/", 1)[-1]
+    if last == "data.lua":
+        return "data.lua answers POSTs and some pages change settings; send it as a plan {op:'http', method:'POST'}"
+    if last == "login_sid.lua":
+        return "login_sid.lua manages the session (the server logs in itself); use a plan {op:'http'} if you mean it"
+    if "homeautoswitch" in p:
+        cmd = next((v for k, v in params.items() if k.lower() == "switchcmd"), "")
+        if not cmd.lower().startswith("get"):
+            return (f"AHA switchcmd '{cmd[:40]}' is not a read (only get* commands are); send it as a plan "
+                    "{op:'http', method:'GET', path:'/webservices/homeautoswitch.lua', params:{...}}")
+    return None
 
 
 def _proto(where, v) -> str:
@@ -191,6 +216,15 @@ class Service:
     def get(self, service: str, action: str, args: dict | None = None) -> dict:
         return ok(f"{service} {action}", data=self.fritz.call(service, action, args))
 
+    def http_get(self, path: str, params: dict | None = None, base: str = "web") -> dict:
+        check_path(path)
+        params = check_fields("params", params)
+        why = http_read_refusal(path, params)
+        if why:
+            raise ToolFailure(f"GET {path} is not a read", cause=why, retry="no", stop="")
+        a = self.fritz.request("GET", path, params, base=base)
+        return (ok if a["status"] < 400 else warn)(f"GET {path}: HTTP {a['status']}", data=a)
+
     # -- plan ---------------------------------------------------------------------------------
     def _plan_one(self, where, ch, warnings) -> list[dict]:
         op = ch.get("op")
@@ -269,8 +303,20 @@ class Service:
             cls = "delete" if re.search(r"(?i)delete|remove", action) else "change"
             return [{"op": "call", "cls": cls, "svc": svc, "action": action, "args": {k: str(v) for k, v in args.items()},
                      "show": {"service": svc, "action": action, "args": args}}]
+        if op == "http":
+            method, path, base = str(ch.get("method") or "").upper(), ch.get("path"), ch.get("base") or "web"
+            if method not in ("GET", "POST") or base not in ("web", "tr064"):
+                raise ToolFailure(f"{where}: method is GET or POST, base 'web' (default) or 'tr064'", cause="", retry="no", stop="")
+            check_path(path)
+            params, form = check_fields("params", ch.get("params")), check_fields("form", ch.get("form"))
+            if form and method == "GET":
+                raise ToolFailure(f"{where}: a GET takes params, not form", cause="", retry="no", stop="")
+            words = [path, *params, *form, *(v for k, v in {**params, **form}.items() if k.lower() in CMD_KEYS)]
+            cls = "delete" if any(REMOVES.search(w) for w in words) else "change"
+            show = {"method": method, "base": base, "path": path, **({"params": params} if params else {}), **({"form": form} if form else {})}
+            return [{"op": "http", "cls": cls, "method": method, "base": base, "path": path, "params": params, "form": form, "show": show}]
         raise ToolFailure(f"{where}: unknown op '{op}'", cause="op is port-forward, port-forward-delete, wifi, block-internet, wake, "
-                          "reconnect, reboot or call", retry="no", stop="")
+                          "reconnect, reboot, call or http", retry="no", stop="")
 
     def _snapshot(self, o: dict) -> Any:
         if o["op"] in ("add-forward", "delete-forward"):
@@ -296,7 +342,8 @@ class Service:
         return self.engine.apply(plan_id, expect, snapshot=self._snapshot, do=self._do,
                                  stop_hint="read the state (fritzbox_status and the list tools), then make a new plan; do not retry blindly")
 
-    def _do(self, o: dict) -> None:
+    def _do(self, o: dict) -> Any:
+        """Performs one op; call and http return the box's answer (secret-looking fields masked), the others None."""
         f, k = self.fritz, o["op"]
         if k == "add-forward":
             w = o["want"]
@@ -317,6 +364,8 @@ class Service:
         elif k == "reboot":
             f.call("DeviceConfig", "Reboot", write=True)
         elif k == "call":
-            f.call(o["svc"], o["action"], o["args"], write=True)
+            return f.call(o["svc"], o["action"], o["args"], write=True)
+        elif k == "http":
+            return f.request(o["method"], o["path"], o["params"], o["form"], base=o["base"], write=True)
         else:
             raise ToolFailure("unknown operation in plan", cause=k, retry="no", stop="report it")
