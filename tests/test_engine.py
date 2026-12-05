@@ -2,6 +2,7 @@
 import json
 
 import pytest
+
 from fritzbox_mcp.core.engine import Engine, Switch
 from fritzbox_mcp.core.errors import ToolFailure
 
@@ -145,3 +146,13 @@ def test_partial_failure_reports_what_ran(world):
     assert "already used" in x.value.summary
     log = (world["dir"] / "actions.jsonl").read_text(encoding="utf-8")
     assert '"toy_apply"' in log and '"partial"' in log
+
+
+def test_apply_refuses_when_audit_log_unwritable(world):
+    e = world["make"]()
+    r = e.plan(ops({"op": "b", "cls": "change", "show": {}}), [], snapshot=world["snapshot"])
+    e.audit.path = world["dir"] / "no-such-dir" / "actions.jsonl"   # parent missing -> OSError
+    with pytest.raises(ToolFailure) as ei:
+        run(world, e, r)
+    assert "audit" in ei.value.summary
+    assert world["state"]["done"] == []

@@ -16,7 +16,11 @@ Repository = "https://github.com/androsmeda/fritzbox-mcp"
 fritzbox-mcp = "fritzbox_mcp.server:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "cryptography>=50.0.2",
+    "pytest>=8",
+    "ruff>=0.17.6",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -27,3 +31,7 @@ packages = ["fritzbox_mcp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff.lint]
+# the server deliberately turns any unexpected error into a tool result
+ignore = ["BLE001", "SIM115", "SIM117", "RUF015"]

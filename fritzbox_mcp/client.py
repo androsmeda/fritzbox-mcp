@@ -10,12 +10,16 @@ apply (write=True); which GETs count as reads is the service's rule.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import re
+import ssl
 import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 import httpx
+
 from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.core.redact import MASK, redact, redact_text, register_secret
 
@@ -69,8 +73,8 @@ def check_fields(where: str, d) -> dict[str, str]:
 
 def _mask_json(o):
     if isinstance(o, dict):
-        return {k: (MASK if SECRET.search(str(k)) and o[k] not in (None, "", False, 0) and not isinstance(o[k], (dict, list))
-                    else _mask_json(o[k])) for k, v in o.items()}
+        return {k: (MASK if SECRET.search(str(k)) and v not in (None, "", False, 0) and not isinstance(v, (dict, list))
+                    else _mask_json(v)) for k, v in o.items()}
     if isinstance(o, list):
         return [_mask_json(x) for x in o]
     return o
@@ -106,6 +110,27 @@ def answer(r: httpx.Response) -> dict:
     return out
 
 
+def _verify(cfg: Config, url: str, transport) -> ssl.SSLContext | bool:
+    """False (LAN default), or an SSLContext that trusts only the pinned certificate."""
+    if transport is not None or not (cfg.cert_sha256 or cfg.ca_file):
+        return False
+    try:
+        if cfg.ca_file:
+            ctx = ssl.create_default_context(cafile=cfg.ca_file)
+        else:
+            u = urlsplit(url)
+            pem = ssl.get_server_certificate((u.hostname, u.port or 443), timeout=cfg.timeout)
+            der = ssl.PEM_cert_to_DER_cert(pem)
+            if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), cfg.cert_sha256):
+                raise ssl.SSLError("certificate fingerprint does not match FRITZ_CERT_SHA256")
+            ctx = ssl.create_default_context(cadata=pem)
+        ctx.check_hostname = False   # the pinned certificate is the identity; the box's name varies (fritz.box, IP)
+        return ctx
+    except (OSError, ValueError) as e:
+        raise ToolFailure("FRITZ!Box is unreachable", cause=f"certificate check failed: {type(e).__name__}: {redact_text(str(e))[:200]}",
+                          retry="no", stop="check FRITZ_URL, FRITZ_CERT_SHA256 / FRITZ_CA_FILE") from None
+
+
 class Fritz:
     def __init__(self, cfg: Config, transport: httpx.BaseTransport | None = None):
         if not cfg.configured:
@@ -113,10 +138,11 @@ class Fritz:
                               retry="no", stop="set them in the user environment, restart the MCP client")
         register_secret(cfg.password)
         self.cfg = cfg
-        # the box sits on the LAN with a self-signed certificate, so it isn't verified
-        self.http = httpx.Client(base_url=cfg.url, timeout=cfg.timeout, transport=transport, verify=False,
+        # default: the box sits on the LAN with a self-signed certificate, so it isn't verified.
+        # Optional FRITZ_CERT_SHA256 / FRITZ_CA_FILE pin the certificate instead.
+        self.http = httpx.Client(base_url=cfg.url, timeout=cfg.timeout, transport=transport, verify=_verify(cfg, cfg.url, transport),
                                  auth=httpx.DigestAuth(cfg.user, cfg.password))
-        self.web = httpx.Client(base_url=cfg.web_url, timeout=cfg.timeout, transport=transport, verify=False)
+        self.web = httpx.Client(base_url=cfg.web_url, timeout=cfg.timeout, transport=transport, verify=_verify(cfg, cfg.web_url, transport))
         self._svcs: dict[str, dict] | None = None
         self._sid: str | None = None
 
@@ -195,7 +221,7 @@ class Fritz:
         r = self._send("POST", self.services()[st]["control"], content=env.encode(),
                        headers={"Content-Type": 'text/xml; charset="utf-8"', "SOAPAction": f'"{st}#{action}"'})
         if r.status_code >= 400:
-            m = re.search(r"<errorCode>(\d+)</errorCode>.*?<errorDescription>([^<]*)", r.text, re.S)
+            m = re.search(r"<errorCode>(\d+)</errorCode>.*?<errorDescription>([^<]*)", r.text, re.DOTALL)
             code = int(m.group(1)) if m else None
             raise ToolFailure(f"FRITZ!Box refused {service} {action}" + (f" (UPnP {code} {m.group(2)})" if m else f" (HTTP {r.status_code})"),
                               cause=UPNP.get(code, "see the UPnP error"), retry="read the state first; do not repeat a change blindly",

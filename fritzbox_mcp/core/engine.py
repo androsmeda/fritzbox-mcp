@@ -23,7 +23,8 @@ from __future__ import annotations
 import hashlib
 import json
 import time
-from typing import Any, Callable, NamedTuple
+from collections.abc import Callable
+from typing import Any, NamedTuple
 
 from .audit import AuditLog
 from .errors import ToolFailure
@@ -125,6 +126,7 @@ class Engine:
                 refuse("state changed since planning", f"{o['op']} {o.get('show')} differs now", "re-plan")
         if not self.plans.claim(plan_id):
             refuse("plan already claimed", "another call is using it")
+        self.audit.write(tool, "started", required=True, plan=plan_id, expect=p["expect"])
         rec["state"] = "applying"
         self.plans.save(rec)
         done: list[dict] = []
