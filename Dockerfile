@@ -1,7 +1,7 @@
 # The server over streamable HTTP, for running behind an MCP gateway. Base images are pinned by digest; dependencies
 # come from uv.lock (--frozen), so nothing is resolved at build time.
 #   docker build -t fritzbox-mcp .
-FROM ghcr.io/astral-sh/uv:0.10.12@sha256:72ab0aeb448090480ccabb99fb5f52b0dc3c71923bffb5e2e26517a1c27b7fec AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13@sha256:b22461f453ec935bce4a4c3f81f6a0b108868936a28d19ba268187a561bb27af AS uv
 
 FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3 AS build
 COPY --from=uv /uv /usr/local/bin/uv
