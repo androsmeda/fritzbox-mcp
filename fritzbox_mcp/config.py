@@ -4,6 +4,9 @@ registry is read too, so a running client needs no restart after `setx`.
   FRITZ_URL            default https://fritz.box:49443 (TR-064 over TLS; the box's certificate is self-signed)
   FRITZ_WEB_URL        the web interface (login_sid.lua, AHA, data.lua); default FRITZ_URL's scheme and host without the port
   FRITZ_USER, FRITZ_PASSWORD   a FRITZ!Box user with the rights the actions need (settings, and "apps" for TR-064)
+  FRITZ_CERT_SHA256    optional SHA-256 fingerprint of the box's certificate (hex, colons allowed); when set, only that
+                       certificate is trusted. Unset (default): the certificate is not verified (LAN use)
+  FRITZ_CA_FILE        optional PEM file with the certificate (or CA) to trust instead of skipping verification
   FRITZ_MCP_DELETE=1   allows removals (deleting a port forward). Other changes need no switch, only an approved apply.
   FRITZ_MCP_TIMEOUT    seconds, default 30
   FRITZ_MCP_NOTES      optional text added to the server instructions: what matters on your network
@@ -42,6 +45,8 @@ class Config:
     notes: str = ""
     key_hosts: dict[str, str] = field(default_factory=dict)
     web_url: str = ""
+    cert_sha256: str = ""
+    ca_file: str = ""
 
     def __post_init__(self):
         if not self.web_url:
@@ -70,4 +75,6 @@ class Config:
         return cls(url=(e.get("FRITZ_URL") or "https://fritz.box:49443").rstrip("/"), user=e.get("FRITZ_USER") or "",
                    password=e.get("FRITZ_PASSWORD") or "", delete=sw("FRITZ_MCP_DELETE") == "1", timeout=timeout,
                    notes=(e.get("FRITZ_MCP_NOTES") or "").strip(), key_hosts=hosts,
-                   web_url=(e.get("FRITZ_WEB_URL") or "").rstrip("/"))
+                   web_url=(e.get("FRITZ_WEB_URL") or "").rstrip("/"),
+                   cert_sha256=(e.get("FRITZ_CERT_SHA256") or "").replace(":", "").strip().lower(),
+                   ca_file=(e.get("FRITZ_CA_FILE") or "").strip())

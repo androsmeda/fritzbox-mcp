@@ -257,3 +257,54 @@ def test_defaults_without_settings():
     assert Config(url="http://[fd00::1]:49000").web_url == "http://[fd00::1]"
     from fritzbox_mcp.server import INSTRUCTIONS, instructions
     assert instructions("") == INSTRUCTIONS
+
+
+def test_certificate_pinning(tmp_path):
+    import datetime
+    import hashlib
+    import http.server
+    import ssl
+    import threading
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+    from fritzbox_mcp.client import Fritz
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "fritz.box")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(1).not_valid_before(now - datetime.timedelta(days=1)).not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256()))
+    (tmp_path / "c.pem").write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    (tmp_path / "k.pem").write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    good = hashlib.sha256(cert.public_bytes(serialization.Encoding.DER)).hexdigest()
+
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Length", "2")
+            self.end_headers()
+            self.wfile.write(b"ok")
+
+        def log_message(self, *a):
+            pass
+
+    srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(tmp_path / "c.pem", tmp_path / "k.pem")
+    srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    url = f"https://127.0.0.1:{srv.server_address[1]}"
+    try:
+        def cfg(**kw):
+            return Config(url=url, web_url=url, user=USER, password=PASSWORD, timeout=5, **kw)
+        with pytest.raises(ToolFailure) as e:
+            Fritz(cfg(cert_sha256="00" * 32))
+        assert "unreachable" in e.value.summary
+        assert Fritz(cfg(cert_sha256=good)).web.get("/").text == "ok"
+        assert Fritz(cfg(ca_file=str(tmp_path / "c.pem"))).web.get("/").text == "ok"
+        assert Fritz(cfg()).web.get("/").text == "ok"   # default: unverified, still works
+    finally:
+        srv.shutdown()

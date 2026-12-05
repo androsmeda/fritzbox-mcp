@@ -16,7 +16,11 @@ Repository = "https://github.com/androsmeda/fritzbox-mcp"
 fritzbox-mcp = "fritzbox_mcp.server:main"
 
 [dependency-groups]
-dev = ["pytest>=8"]
+dev = [
+    "cryptography>=50.0.2",
+    "pytest>=8",
+    "ruff>=0.17.6",
+]
 
 [build-system]
 requires = ["hatchling"]

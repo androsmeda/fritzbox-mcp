@@ -57,7 +57,9 @@ Make a separate user in the box (System > FRITZ!Box Users) with the right to cha
 
 | Variable | Meaning |
 | --- | --- |
-| `FRITZ_URL` | Default `https://fritz.box:49443`. The box's certificate is self-signed, so it isn't verified; use this only on your LAN |
+| `FRITZ_URL` | Default `https://fritz.box:49443`. The box's certificate is self-signed, so by default it isn't verified; use this only on your LAN (set `FRITZ_CERT_SHA256` or `FRITZ_CA_FILE` to pin it) |
+| `FRITZ_CERT_SHA256` | Optional. SHA-256 fingerprint of the box's certificate (hex, colons allowed). When set, only that certificate is trusted, so a spoofed `fritz.box` can't capture the login. Unset keeps the unverified LAN default |
+| `FRITZ_CA_FILE` | Optional. PEM file with the box's certificate (or its CA) to trust instead |
 | `FRITZ_USER`, `FRITZ_PASSWORD` | The FRITZ!Box user. The password is never printed |
 | `FRITZ_WEB_URL` | The web interface, for `fritzbox_http_get` and the `http` op. Defaults to `FRITZ_URL`'s scheme and host without the port, e.g. `https://fritz.box` |
 | `FRITZ_MCP_DELETE=1` | Allows removals |

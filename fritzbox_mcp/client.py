@@ -10,9 +10,12 @@ apply (write=True); which GETs count as reads is the service's rule.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import ssl
 import json
 import re
 import xml.etree.ElementTree as ET
+from urllib.parse import urlsplit
 from xml.sax.saxutils import escape
 
 import httpx
@@ -106,6 +109,27 @@ def answer(r: httpx.Response) -> dict:
     return out
 
 
+def _verify(cfg: Config, url: str, transport) -> "ssl.SSLContext | bool":
+    """False (LAN default), or an SSLContext that trusts only the pinned certificate."""
+    if transport is not None or not (cfg.cert_sha256 or cfg.ca_file):
+        return False
+    try:
+        if cfg.ca_file:
+            ctx = ssl.create_default_context(cafile=cfg.ca_file)
+        else:
+            u = urlsplit(url)
+            pem = ssl.get_server_certificate((u.hostname, u.port or 443), timeout=cfg.timeout)
+            der = ssl.PEM_cert_to_DER_cert(pem)
+            if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), cfg.cert_sha256):
+                raise ssl.SSLError("certificate fingerprint does not match FRITZ_CERT_SHA256")
+            ctx = ssl.create_default_context(cadata=pem)
+        ctx.check_hostname = False   # the pinned certificate is the identity; the box's name varies (fritz.box, IP)
+        return ctx
+    except (OSError, ValueError) as e:
+        raise ToolFailure("FRITZ!Box is unreachable", cause=f"certificate check failed: {type(e).__name__}: {redact_text(str(e))[:200]}",
+                          retry="no", stop="check FRITZ_URL, FRITZ_CERT_SHA256 / FRITZ_CA_FILE") from None
+
+
 class Fritz:
     def __init__(self, cfg: Config, transport: httpx.BaseTransport | None = None):
         if not cfg.configured:
@@ -113,10 +137,11 @@ class Fritz:
                               retry="no", stop="set them in the user environment, restart the MCP client")
         register_secret(cfg.password)
         self.cfg = cfg
-        # the box sits on the LAN with a self-signed certificate, so it isn't verified
-        self.http = httpx.Client(base_url=cfg.url, timeout=cfg.timeout, transport=transport, verify=False,
+        # default: the box sits on the LAN with a self-signed certificate, so it isn't verified.
+        # Optional FRITZ_CERT_SHA256 / FRITZ_CA_FILE pin the certificate instead.
+        self.http = httpx.Client(base_url=cfg.url, timeout=cfg.timeout, transport=transport, verify=_verify(cfg, cfg.url, transport),
                                  auth=httpx.DigestAuth(cfg.user, cfg.password))
-        self.web = httpx.Client(base_url=cfg.web_url, timeout=cfg.timeout, transport=transport, verify=False)
+        self.web = httpx.Client(base_url=cfg.web_url, timeout=cfg.timeout, transport=transport, verify=_verify(cfg, cfg.web_url, transport))
         self._svcs: dict[str, dict] | None = None
         self._sid: str | None = None
 
