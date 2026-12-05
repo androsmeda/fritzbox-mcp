@@ -1,6 +1,6 @@
 # fritzbox-mcp
 
-An MCP server for a FRITZ!Box router. It talks TR-064 (SOAP over HTTPS on port 49443, with digest auth) and gives a model ten tools: reads for the line, devices, mesh, Wi-Fi and port forwards, and a two-step plan and apply for changes. It runs over stdio for a local MCP client, or over streamable HTTP behind an MCP gateway.
+An MCP server for a FRITZ!Box router. It talks TR-064 (SOAP over HTTPS on port 49443, with digest auth) and the box's web interface, and gives a model eleven tools: reads for the line, devices, mesh, Wi-Fi and port forwards, raw access to any TR-064 action or HTTP path, and a two-step plan and apply for changes. It runs over stdio for a local MCP client, or over streamable HTTP behind an MCP gateway.
 
 ## Tools
 
@@ -14,9 +14,18 @@ An MCP server for a FRITZ!Box router. It talks TR-064 (SOAP over HTTPS on port 4
 | `fritzbox_services` | The box's TR-064 services |
 | `fritzbox_actions` | One service's actions, which of them are reads, and each input argument with its type, allowed values, range and default |
 | `fritzbox_get` | Any read action, with arguments |
+| `fritzbox_http_get` | Any GET on the box: the smart-home (AHA) interface, `query.lua`, UPnP descriptions, other web pages |
 | `fritzbox_plan`, `fritzbox_apply` | Changes, in two steps |
 
-Reads are actions named `Get*`, `X_AVM-DE_Get*` or `X_Get*`. Answer fields that look secret (passwords, Wi-Fi keys, PSKs, PINs) come back as `<hidden>`, and so does the configured password wherever it appears.
+TR-064 reads are actions named `Get*`, `X_AVM-DE_Get*` or `X_Get*`. Answer fields that look secret (passwords, Wi-Fi keys, PSKs, PINs) come back as `<hidden>`, and so do the configured password and the web session id wherever they appear. HTTP answers get the same treatment for JSON keys and XML elements with such names.
+
+`fritzbox_http_get(path, params, base)` covers what TR-064 doesn't. With `base` set to `web` (the default) it goes to the web interface at `FRITZ_WEB_URL`. The server logs in through `login_sid.lua` with AVM's challenge-response (PBKDF2, or MD5 on old firmware), using the same `FRITZ_USER` and `FRITZ_PASSWORD`, and adds the session id itself, so leave `sid` out. The session is reused, and the server logs in again once if the box answers 403. With `base` set to `tr064`, the request goes to the TR-064 port with digest auth, which is where `/igddesc.xml` and `/tr64desc.xml` live. The path must start with `/` and can't contain `..`, `.` or empty segments, `%`, `#`, `\`, `?` or spaces. The query goes in `params`. JSON answers come back parsed. Text is cut at 100,000 characters, and binary answers aren't shown.
+
+Smart-home reads look like `fritzbox_http_get("/webservices/homeautoswitch.lua", {"switchcmd": "getdevicelistinfos"})`, and the same goes for `getswitchlist`, `getswitchstate`, `gettemperature` and `getbasicdevicestats` with an `ain`. Some requests are refused here and have to go through a plan instead:
+
+- AHA commands that don't start with `get` (`setswitchon`, `setswitchtoggle`, `sethkrtsoll`, `setsimpleonoff`, `setlevel`, `setcolor` and so on).
+- `data.lua`. It only takes POSTs, and some of its pages change settings.
+- `login_sid.lua`, which the server uses for its own session.
 
 On fiber models, `GetCommonLinkProperties` reports the line as 1 Mbit/s. `fritzbox_status` reads the provisioned rate from `X_AVM-DE_GetOnlineMonitor` instead and falls back to the Layer 1 fields on boxes without it.
 
@@ -33,13 +42,16 @@ On fiber models, `GetCommonLinkProperties` reports the line as 1 Mbit/s. `fritzb
 | `wake` | Wake-on-LAN |
 | `reconnect` | Drops and redials the line |
 | `reboot` | Restarts the box; the home network is down for about 3 minutes |
-| `call` | Any other TR-064 action, checked against the service's own action list. Actions named Delete or Remove count as removals |
+| `call` | Any other TR-064 action, checked against the service's own action list. Actions named Delete or Remove count as removals. The apply returns the action's output arguments |
+| `http` | Any HTTP request on the box: `{op: "http", method: "GET" or "POST", path, params?, form?, base?}`. Use it for AHA commands that change state, `data.lua` and other POSTs. The plan shows the request as it will be sent, and the apply returns the answer (masked and size-capped like `fritzbox_http_get`) |
+
+An `http` op counts as a removal when `delete` or `remove` shows up in its path, in a `params` or `form` name, or in its `switchcmd`, `cmd` or `action` value. That's a best guess from AVM's naming, so read the request in the plan before you approve it.
 
 Removals need `FRITZ_MCP_DELETE=1`. Everything else needs only the apply, which your MCP client should ask you to approve. The plan warns when a change can cut the model's own connection (reboot, reconnect, Wi-Fi off) or hits a device listed in `FRITZ_MCP_KEY_HOSTS`. Every plan and apply goes to an audit log in the state directory.
 
 ## FRITZ!Box user
 
-Make a separate user in the box (System > FRITZ!Box Users) with the right to change FRITZ!Box settings, and turn on "Allow access for applications" under Home Network > Network > Network Settings. Adding port forwards through TR-064 can also need the box's setting that lets applications change port sharing.
+Make a separate user in the box (System > FRITZ!Box Users) with the right to change FRITZ!Box settings, and turn on "Allow access for applications" under Home Network > Network > Network Settings. Adding port forwards through TR-064 can also need the box's setting that lets applications change port sharing. For the web interface and the smart-home commands, the same user also needs the "Smart Home" right.
 
 ## Settings
 
@@ -47,6 +59,7 @@ Make a separate user in the box (System > FRITZ!Box Users) with the right to cha
 | --- | --- |
 | `FRITZ_URL` | Default `https://fritz.box:49443`. The box's certificate is self-signed, so it isn't verified; use this only on your LAN |
 | `FRITZ_USER`, `FRITZ_PASSWORD` | The FRITZ!Box user. The password is never printed |
+| `FRITZ_WEB_URL` | The web interface, for `fritzbox_http_get` and the `http` op. Defaults to `FRITZ_URL`'s scheme and host without the port, e.g. `https://fritz.box` |
 | `FRITZ_MCP_DELETE=1` | Allows removals |
 | `FRITZ_MCP_TIMEOUT` | Seconds, default 30 |
 | `FRITZ_MCP_NOTES` | Optional text added to the server's instructions, for what the model should know about your network ("the NAS at .20 runs the VPN; the repeater in the attic carries the office") |
@@ -74,7 +87,7 @@ With `MCP_TRANSPORT=http` the server listens on `MCP_HTTP_HOST:MCP_HTTP_PORT` (d
 - `MCP_HTTP_TOKEN`: at least 32 printable characters. Every request needs exactly one `Authorization: Bearer <token>` header.
 - `MCP_HTTP_ALLOWED_HOSTS`: the host names the gateway uses, such as `fritzbox-mcp:8000`.
 
-`MCP_HTTP_TOOLS=read` (the default) serves only the read tools and removes plan and apply before the server starts. `MCP_HTTP_TOOLS=all` serves all ten, and the gateway decides who reaches them. Either way, only `initialize`, `ping`, `tools/list` and `tools/call` are answered. The server speaks plain HTTP, so keep its port on the gateway's internal network.
+`MCP_HTTP_TOOLS=read` (the default) serves only the read tools and removes plan and apply before the server starts. `MCP_HTTP_TOOLS=all` serves all eleven, and the gateway decides who reaches them. Either way, only `initialize`, `ping`, `tools/list` and `tools/call` are answered. The server speaks plain HTTP, so keep its port on the gateway's internal network.
 
 The image is `ghcr.io/androsmeda/fritzbox-mcp`, tagged with the commit SHA:
 
@@ -93,7 +106,7 @@ It runs as uid 99, gid 100, so the state folder must be writable by that user.
 uv run pytest
 ```
 
-The tests run against a fake box (`tests/fake_fritz.py`) that speaks digest auth, the TR-064 description and SCPDs, SOAP, and the host and mesh list files, so they never call a real box.
+The tests run against a fake box (`tests/fake_fritz.py`) that speaks digest auth, the TR-064 description and SCPDs, SOAP, the host and mesh list files, and the web interface's login, AHA and `data.lua` endpoints, so they never call a real box.
 
 ## License
 

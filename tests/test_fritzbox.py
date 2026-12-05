@@ -1,7 +1,7 @@
 import json
 
 import pytest
-from fake_fritz import PASSWORD, USER, WLAN_KEY, FakeFritz
+from fake_fritz import AIN, PASSWORD, URL_SID, USER, WLAN_KEY, FakeFritz
 from fritzbox_mcp.config import Config
 from fritzbox_mcp.server import build
 from fritzbox_mcp.service import Service
@@ -159,8 +159,101 @@ def test_notes_and_key_hosts(fake, tmp_path, monkeypatch):
     assert not s.plan([{"op": "block-internet", "ip": "192.168.178.61", "blocked": True}])["data"]["warnings"]
 
 
+AHA = "/webservices/homeautoswitch.lua"
+
+
+def test_http_get_logs_in_and_reads(mk, fake):
+    s = mk()
+    r = s.http_get(AHA, {"switchcmd": "getswitchlist"})
+    assert r["status"] == "success" and r["data"]["body"].strip() == AIN and fake.logins == 1
+    sid = fake.web_calls[-1][2]["sid"]
+    assert sid in fake.sids
+    x = s.http_get(AHA, {"switchcmd": "getdevicelistinfos"})["data"]
+    assert x["content_type"] == "text/xml" and "<name>Lamp</name>" in x["body"] and fake.logins == 1   # the session is reused
+    fake.sids.clear()                                              # the session expired: 403, one new login, the read goes through
+    assert s.http_get("/query.lua", {"network": "uptime"})["data"]["json"] == {"uptime": "7200"} and fake.logins == 2
+    assert s.http_get("/nope.lua")["status"] == "warning"           # a 404 comes back as data
+    igd = s.http_get("/igddesc.xml", base="tr064")["data"]         # the TR-064 port, digest auth, no sid
+    assert "FRITZ!Box 5590" in igd["body"]
+    mcp, _ = build(s)
+    import asyncio
+    txt = json.dumps(asyncio.run(mcp.call_tool("fritzbox_http_get", {"path": AHA, "params": {"switchcmd": "getswitchlist"}})), default=str)
+    assert AIN in txt and PASSWORD not in txt and not any(x in txt for x in fake.sids)
+    assert not changes(fake) and fake.switch_on is False
+
+
+def test_http_get_md5_login(mk, fake):
+    fake.md5_login = True
+    assert mk().http_get(AHA, {"switchcmd": "getswitchlist"})["data"]["body"].strip() == AIN and fake.logins == 1
+
+
+def test_http_get_refuses_changes_and_bad_paths(mk, fake):
+    s = mk()
+    for path, params in [(AHA, {"switchcmd": "setswitchon", "ain": AIN}), (AHA, {"switchcmd": "sethkrtsoll", "ain": AIN, "param": 40}),
+                         (AHA, {"SwitchCmd": "setswitchtoggle"}), (AHA, {}), (AHA + "/", {"switchcmd": "setlevel"}),
+                         ("/data.lua", {"page": "overview"}), ("/login_sid.lua", {"logout": 1}),
+                         ("relative", {}), ("/a/../data.lua", {}), ("/a/./data.lua", {}), ("//evil.example/x", {}), ("/a//b", {}),
+                         ("/data%2elua", {}), ("/x#y", {}), ("/a\\b", {}), ("/q.lua?sid=1", {}), ("/q.lua", {"sid": "1"})]:
+        with pytest.raises(ToolFailure):
+            s.http_get(path, params)
+    with pytest.raises(ToolFailure) as e:
+        s.http_get(AHA, {"switchcmd": "setswitchon", "ain": AIN})
+    assert "op:'http'" in e.value.cause
+    with pytest.raises(ToolFailure):
+        s.fritz.request("POST", "/data.lua", form={"page": "overview"})  # the client sends a POST only from apply
+    assert fake.switch_on is False and not [c for c in fake.web_calls if c[1] != "/login_sid.lua"]
+
+
+def test_http_op_plan_apply(mk, fake):
+    s = mk()
+    p = s.plan([{"op": "http", "method": "GET", "path": AHA, "params": {"switchcmd": "setswitchon", "ain": AIN}},
+                {"op": "http", "method": "post", "path": "/data.lua", "form": {"page": "overview", "xhr": 1}}])
+    d = p["data"]
+    assert d["expect"] == "2 change, 0 delete"
+    assert d["ops"][0] == {"op": "http", "items": 1, "method": "GET", "base": "web", "path": AHA,
+                           "params": {"switchcmd": "setswitchon", "ain": AIN}}
+    assert d["ops"][1]["form"] == {"page": "overview", "xhr": "1"}
+    assert fake.switch_on is False and fake.logins == 0              # planning sends nothing
+    r = go(s, p)
+    assert fake.switch_on is True
+    a = r["data"]["applied"]
+    assert a[0]["result"]["body"].strip() == "1" and a[1]["result"]["json"]["data"]["wlan"]["ssid"] == "Home"
+    assert WLAN_KEY not in json.dumps(r)                            # pskvalue is masked
+    post = [c for c in fake.web_calls if c[1] == "/data.lua"][0]
+    assert post[0] == "POST" and post[3]["sid"] in fake.sids and "sid" not in post[2]
+    with pytest.raises(ToolFailure):
+        s.plan([{"op": "http", "method": "PUT", "path": "/data.lua"}])
+    with pytest.raises(ToolFailure):
+        s.plan([{"op": "http", "method": "GET", "path": "/x", "form": {"a": 1}}])
+    with pytest.raises(ToolFailure):
+        s.plan([{"op": "http", "method": "POST", "path": "/a/../b"}])
+
+
+def test_http_op_removal_needs_the_delete_switch(mk, fake):
+    s = mk()
+    for ch in [{"op": "http", "method": "POST", "path": "/data.lua", "form": {"page": "portfw", "delete": "rule1"}},
+               {"op": "http", "method": "GET", "path": AHA, "params": {"switchcmd": "removetemplate"}}]:
+        p = s.plan([ch])
+        assert p["data"]["expect"] == "0 change, 1 delete"
+        with pytest.raises(ToolFailure):
+            s.apply(p["data"]["plan_id"], p["data"]["expect"])
+    assert not [c for c in fake.web_calls if c[1] != "/login_sid.lua"]
+    s = mk(delete=True)
+    r = go(s, s.plan([{"op": "http", "method": "POST", "path": "/data.lua", "form": {"page": "portfw", "delete": "rule1"}}]))
+    assert r["data"]["applied"][0]["result"]["status"] == 200
+
+
+def test_call_returns_its_answer(mk, fake):
+    s = mk()
+    r = go(s, s.plan([{"op": "call", "service": "DeviceConfig", "action": "X_AVM-DE_CreateUrlSID"}]))
+    assert r["data"]["applied"] == [{"op": "call", "items": 1, "result": {"NewX_AVM-DE_UrlSID": URL_SID}}]
+
+
 def test_defaults_without_settings():
     cfg = Config.from_env({})
     assert cfg.url == "https://fritz.box:49443" and cfg.notes == "" and cfg.key_hosts == {} and not cfg.configured
+    assert cfg.web_url == "https://fritz.box"
+    assert Config.from_env({"FRITZ_URL": "http://[fd00::1]:49000", "FRITZ_WEB_URL": "https://box.lan/"}).web_url == "https://box.lan"
+    assert Config(url="http://[fd00::1]:49000").web_url == "http://[fd00::1]"
     from fritzbox_mcp.server import INSTRUCTIONS, instructions
     assert instructions("") == INSTRUCTIONS

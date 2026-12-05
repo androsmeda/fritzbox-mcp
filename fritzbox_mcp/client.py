@@ -2,16 +2,22 @@
 
 Reads are actions named Get*, X_AVM-DE_Get* or X_Get* (WANIPConnection X_GetDNSServers); anything else is a change and is sent only from apply (write=True).
 Answer fields that look secret (passwords, Wi-Fi keys, PSKs, PINs) come back as <hidden>.
+
+Fritz.request reaches any other HTTP path: on the web interface (FRITZ_WEB_URL) with a session id from login_sid.lua's
+challenge-response (PBKDF2, or MD5 on old firmware), or on the TR-064 port with digest auth. A POST is sent only from
+apply (write=True); which GETs count as reads is the service's rule.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape
 
 import httpx
 from fritzbox_mcp.core.errors import ToolFailure
-from fritzbox_mcp.core.redact import MASK, redact_text, register_secret
+from fritzbox_mcp.core.redact import MASK, redact, redact_text, register_secret
 
 from .config import Config
 
@@ -21,9 +27,83 @@ SECRET = re.compile(r"(?i)pass|psk|key(?!index)|secret|pin\b|wep|token")
 READ = re.compile(r"^(Get|X_AVM-DE_Get|X_Get)")
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ARG = re.compile(r"^New[A-Za-z0-9_-]{1,64}$")
+EMPTY_SID = "0" * 16
+MAX_BODY = 100_000          # characters of an HTTP answer returned; the rest is cut and flagged
+TEXTUAL = re.compile(r"^(text/|application/(json|xml|javascript|x-javascript)|[^;]*\+(xml|json))")
+XML_SECRET = re.compile(r"<([A-Za-z_][\w.:-]*)(\s[^>]*)?>([^<]+)</\1>")
 UPNP = {401: "invalid action", 402: "invalid arguments", 501: "action failed", 606: "not authorized (the user lacks the right)",
         713: "no such entry (index out of range)", 714: "no such entry", 718: "conflict: that port mapping already exists",
         820: "internal error"}
+
+
+def check_path(path) -> str:
+    """A path on the box: starts with /, no '..', '.', or empty segments, no %, #, \\, ?, whitespace or control characters
+    (the query goes in params, so nothing can be smuggled past the read rules by encoding or normalisation)."""
+    segs = path.split("/")[1:] if isinstance(path, str) else []
+    if (not isinstance(path, str) or not path.startswith("/") or len(path) > 512 or re.search(r"[%#\\?\s]", path)
+            or any(ord(c) < 32 or ord(c) == 127 for c in path) or any(x in (".", "..") for x in segs) or "" in segs[:-1]):
+        raise ToolFailure("bad path", cause=f"{str(path)[:100]!r}: start with /, no '..', '.', '//', '%', '#', '\\', '?' or spaces; "
+                          "put the query in params", retry="no", stop="")
+    return path
+
+
+def check_fields(where: str, d) -> dict[str, str]:
+    """params or form: an object of names to scalar values; sid is added by the server."""
+    if d is None:
+        return {}
+    if not isinstance(d, dict):
+        raise ToolFailure(f"{where} must be an object", cause="", retry="no", stop="")
+    out = {}
+    for k, v in d.items():
+        if not isinstance(k, str) or not 0 < len(k) <= 128 or any(ord(c) < 32 for c in k):
+            raise ToolFailure(f"bad {where} name {str(k)[:40]!r}", cause="", retry="no", stop="")
+        if k.lower() == "sid":
+            raise ToolFailure(f"{where}: leave sid out", cause="the server logs in and adds its own session id", retry="no", stop="")
+        if isinstance(v, bool):
+            v = int(v)
+        if not isinstance(v, (str, int, float)):
+            raise ToolFailure(f"{where}.{k} must be a string or number", cause="", retry="no", stop="")
+        out[k] = str(v)
+    return out
+
+
+def _mask_json(o):
+    if isinstance(o, dict):
+        return {k: (MASK if SECRET.search(str(k)) and o[k] not in (None, "", False, 0) and not isinstance(o[k], (dict, list))
+                    else _mask_json(o[k])) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_mask_json(x) for x in o]
+    return o
+
+
+def _mask_text(t: str) -> str:
+    t = XML_SECRET.sub(lambda m: f"<{m.group(1)}{m.group(2) or ''}>{MASK}</{m.group(1)}>" if SECRET.search(m.group(1)) else m.group(0), t)
+    return redact_text(t)
+
+
+def answer(r: httpx.Response) -> dict:
+    """An HTTP answer as data: status, content type, and the body (JSON parsed, text cut at MAX_BODY), secrets masked."""
+    ctype = r.headers.get("content-type", "").split(";")[0].strip().lower()
+    out: dict = {"status": r.status_code, "content_type": ctype or None, "bytes": len(r.content)}
+    if r.headers.get("location"):
+        out["location"] = redact_text(r.headers["location"])
+    if ctype and not TEXTUAL.match(ctype):
+        out["body"] = None
+        out["note"] = "binary answer, not shown"
+        return out
+    text = r.text
+    if "json" in ctype or text.lstrip()[:1] in ("{", "["):
+        try:
+            j = redact(_mask_json(json.loads(text)))
+            if len(json.dumps(j, ensure_ascii=False, default=str)) <= MAX_BODY:
+                out["json"] = j
+                return out
+        except ValueError:
+            pass
+    out["body"] = _mask_text(text[:MAX_BODY])
+    if len(text) > MAX_BODY:
+        out["truncated"] = f"cut at {MAX_BODY} of {len(text)} characters"
+    return out
 
 
 class Fritz:
@@ -36,11 +116,13 @@ class Fritz:
         # the box sits on the LAN with a self-signed certificate, so it isn't verified
         self.http = httpx.Client(base_url=cfg.url, timeout=cfg.timeout, transport=transport, verify=False,
                                  auth=httpx.DigestAuth(cfg.user, cfg.password))
+        self.web = httpx.Client(base_url=cfg.web_url, timeout=cfg.timeout, transport=transport, verify=False)
         self._svcs: dict[str, dict] | None = None
+        self._sid: str | None = None
 
-    def _send(self, method, path, **kw) -> httpx.Response:
+    def _send(self, method, path, *, client: httpx.Client | None = None, **kw) -> httpx.Response:
         try:
-            r = self.http.request(method, path, **kw)
+            r = (client or self.http).request(method, path, **kw)
         except httpx.HTTPError as e:
             raise ToolFailure("FRITZ!Box is unreachable", cause=f"{type(e).__name__}: {redact_text(str(e))[:200]}",
                               retry="safe for reads; after a change, read the state before retrying", stop="check FRITZ_URL and the LAN") from None
@@ -50,9 +132,8 @@ class Fritz:
         return r
 
     def fetch(self, path: str) -> bytes:
-        if not path.startswith("/") or ".." in path:
-            raise ToolFailure("bad path", cause=path, retry="no", stop="")
-        r = self._send("GET", path)
+        path, _, query = path.partition("?")     # list paths from the box carry their own ?sid=
+        r = self._send("GET", check_path(path), params=query or None)
         if r.status_code >= 400:
             raise ToolFailure(f"FRITZ!Box answered {r.status_code} for {path}", cause="", retry="no", stop="")
         return r.content
@@ -126,3 +207,59 @@ class Fritz:
                     k = c.tag.split("}")[-1]
                     out[k] = MASK if SECRET.search(k) and (c.text or "") else (c.text or "")
         return out
+
+    # -- the web interface: session id, then any path ------------------------------------------
+    def _session(self, r: httpx.Response) -> dict:
+        try:
+            root = ET.fromstring(r.content)
+        except ET.ParseError:
+            raise ToolFailure("login_sid.lua gave no SessionInfo", cause=f"HTTP {r.status_code}", retry="no",
+                              stop="check FRITZ_WEB_URL (the web interface, not the TR-064 port)") from None
+        return {k: root.findtext(k) or "" for k in ("SID", "Challenge", "BlockTime")}
+
+    def login(self) -> str:
+        """A web session id by AVM's documented challenge-response (login_sid.lua version 2: PBKDF2-SHA256, else MD5)."""
+        first = self._session(self._send("GET", "/login_sid.lua", client=self.web, params={"version": "2"}))
+        ch, pw = first["Challenge"], self.cfg.password
+        if ch.startswith("2$"):
+            _, i1, s1, i2, s2 = ch.split("$")
+            h1 = hashlib.pbkdf2_hmac("sha256", pw.encode(), bytes.fromhex(s1), int(i1))
+            resp = f"{s2}${hashlib.pbkdf2_hmac('sha256', h1, bytes.fromhex(s2), int(i2)).hex()}"
+        else:
+            pw = "".join(c if ord(c) < 256 else "." for c in pw)
+            resp = f"{ch}-{hashlib.md5(f'{ch}-{pw}'.encode('utf-16-le')).hexdigest()}"
+        s = self._session(self._send("POST", "/login_sid.lua", client=self.web, params={"version": "2"},
+                                     data={"username": self.cfg.user, "response": resp}))
+        if not s["SID"] or s["SID"] == EMPTY_SID:
+            block = f"; logins blocked for {s['BlockTime']} s" if s["BlockTime"] not in ("", "0") else ""
+            raise ToolFailure("FRITZ!Box refused the web login", cause=f"FRITZ_USER/FRITZ_PASSWORD wrong, or the user lacks web access{block}",
+                              retry="no", stop="check the user in the FRITZ!Box (System > FRITZ!Box Users)")
+        register_secret(s["SID"])
+        self._sid = s["SID"]
+        return s["SID"]
+
+    def request(self, method: str, path: str, params: dict | None = None, form: dict | None = None, *, base: str = "web",
+             write: bool = False) -> dict:
+        """One HTTP request on the box; returns answer(). base 'web' logs in and adds sid (to the form of a POST, else to
+        the query) and logs in again once if the box answers 403; base 'tr064' uses the TR-064 port with digest auth."""
+        method = str(method).upper()
+        if method not in ("GET", "POST"):
+            raise ToolFailure("method is GET or POST", cause=str(method)[:20], retry="no", stop="")
+        if method == "POST" and not write:
+            raise ToolFailure("a POST can change the box", cause="it goes through fritzbox_plan {op:'http'}", retry="no", stop="")
+        if base not in ("web", "tr064"):
+            raise ToolFailure("base is 'web' or 'tr064'", cause=str(base)[:20], retry="no", stop="")
+        check_path(path)
+        params, form = check_fields("params", params), check_fields("form", form)
+        if form and method == "GET":
+            raise ToolFailure("a GET takes params, not form", cause="", retry="no", stop="")
+        if base == "tr064":
+            return answer(self._send(method, path, params=params or None, data=form or None))
+        for again in (False, True):
+            sid = self._sid or self.login()
+            q, d = (params, {**form, "sid": sid}) if method == "POST" else ({**params, "sid": sid}, None)
+            r = self._send(method, path, client=self.web, params=q or None, data=d)
+            if r.status_code != 403 or again:
+                break
+            self._sid = None
+        return answer(r)

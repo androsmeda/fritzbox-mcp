@@ -2,6 +2,7 @@
 registry is read too, so a running client needs no restart after `setx`.
 
   FRITZ_URL            default https://fritz.box:49443 (TR-064 over TLS; the box's certificate is self-signed)
+  FRITZ_WEB_URL        the web interface (login_sid.lua, AHA, data.lua); default FRITZ_URL's scheme and host without the port
   FRITZ_USER, FRITZ_PASSWORD   a FRITZ!Box user with the rights the actions need (settings, and "apps" for TR-064)
   FRITZ_MCP_DELETE=1   allows removals (deleting a port forward). Other changes need no switch, only an approved apply.
   FRITZ_MCP_TIMEOUT    seconds, default 30
@@ -9,6 +10,7 @@ registry is read too, so a running client needs no restart after `setx`.
   FRITZ_MCP_KEY_HOSTS  optional "ip=name,ip=name": devices whose internet block gets a warning in the plan
 """
 import os
+from urllib.parse import urlsplit
 from dataclasses import dataclass, field
 
 
@@ -39,6 +41,14 @@ class Config:
     timeout: float = 30.0
     notes: str = ""
     key_hosts: dict[str, str] = field(default_factory=dict)
+    web_url: str = ""
+
+    def __post_init__(self):
+        if not self.web_url:
+            u = urlsplit(self.url)
+            host = f"[{u.hostname}]" if u.hostname and ":" in u.hostname else u.hostname
+            self.web_url = f"{u.scheme}://{host}" if u.scheme and host else ""
+        self.web_url = self.web_url.rstrip("/")
 
     @property
     def configured(self) -> bool:
@@ -59,4 +69,5 @@ class Config:
                 hosts[ip.strip()] = name.strip() or ip.strip()
         return cls(url=(e.get("FRITZ_URL") or "https://fritz.box:49443").rstrip("/"), user=e.get("FRITZ_USER") or "",
                    password=e.get("FRITZ_PASSWORD") or "", delete=sw("FRITZ_MCP_DELETE") == "1", timeout=timeout,
-                   notes=(e.get("FRITZ_MCP_NOTES") or "").strip(), key_hosts=hosts)
+                   notes=(e.get("FRITZ_MCP_NOTES") or "").strip(), key_hosts=hosts,
+                   web_url=(e.get("FRITZ_WEB_URL") or "").rstrip("/"))
