@@ -23,7 +23,8 @@ SIGNED = ("id", "created", "state", "payload")
 class PlanStore:
     def __init__(self, server: str, ttl: int = TTL_S, clock=time.time):
         self.dir = state_dir(server) / "plans"
-        self.dir.mkdir(parents=True, exist_ok=True)
+        self.dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(self.dir, 0o700)
         self.ttl, self.clock = ttl, clock
         self._prune()
 
@@ -63,7 +64,9 @@ class PlanStore:
 
     def save(self, rec: dict) -> None:
         rec["mac"] = self._mac(rec)
-        self._path(rec["id"]).write_text(json.dumps(rec), encoding="utf-8")
+        fd = os.open(self._path(rec["id"]), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(rec))
 
     def expired(self, rec: dict) -> bool:
         return self.clock() - rec["created"] > self.ttl
@@ -74,7 +77,7 @@ class PlanStore:
     def claim(self, plan_id: str) -> bool:
         """True for exactly one caller, ever. The lock is never released: a plan is used once."""
         try:
-            fd = os.open(self.dir / f"{self._name(plan_id)}.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(self.dir / f"{self._name(plan_id)}.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
             return False
         os.close(fd)

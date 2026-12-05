@@ -70,3 +70,21 @@ def test_plan_store_expiry_and_tamper(tmp_path, monkeypatch):
     assert s.expired(s.get(pid))
     with pytest.raises(KeyError):
         s.get("../../etc/passwd")
+
+
+def test_state_files_are_private(tmp_path, monkeypatch):
+    import os
+    import stat
+    monkeypatch.setenv("MCP_STATE_DIR", str(tmp_path))
+    old = os.umask(0)
+    try:
+        s = PlanStore("t")
+        pid = s.create({"items": [1]})
+        a = AuditLog("t")
+        a.write("tool", "ok")
+    finally:
+        os.umask(old)
+    assert stat.S_IMODE(a.path.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(s.dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(a.path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(s._path(pid).stat().st_mode) == 0o600
