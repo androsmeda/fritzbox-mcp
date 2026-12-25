@@ -13,8 +13,9 @@ Changes:
   {op: "http", method: "POST", path: "/data.lua", form: {page: ".."}}   any HTTP request on the box (web interface by default,
                                                               base "tr064" for the TR-064 port); apply returns the answer
 
-HTTP reads (fritzbox_http_get) are GETs, except: data.lua and login_sid.lua, and the AHA interface
-(/webservices/homeautoswitch.lua) with a switchcmd not starting with "get"; those go through {op: "http"}. An http op
+HTTP reads (fritzbox_http_get) are GETs, except: data.lua and login_sid.lua, the AHA interface
+(/webservices/homeautoswitch.lua) with a switchcmd not starting with "get", and any GET with a parameter named apply...,
+btn..., submit..., delete... or remove...; those go through {op: "http"}. query.lua is refused for secret-looking variables. An http op
 counts as a removal when "delete" or "remove" appears in its path, a params or form name, or its switchcmd/cmd/action
 value. That is a best-effort reading of AVM's names, not a guarantee.
 """
@@ -30,11 +31,12 @@ from fritzbox_mcp.core.engine import Engine, Switch
 from fritzbox_mcp.core.errors import ToolFailure
 from fritzbox_mcp.core.result import ok, warn
 
-from .client import READ, Fritz, check_fields, check_path
+from .client import READ, SECRET, Fritz, check_fields, check_path, mask_json
 from .config import Config
 
 MAC = re.compile(r"^[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}$")
 REMOVES = re.compile(r"(?i)delete|remove")
+CHANGES = re.compile(r"(?i)apply|btn|submit|delete|remove")
 CMD_KEYS = ("switchcmd", "cmd", "action")
 HOST_COLS = ["IPAddress", "MACAddress", "Active", "HostName", "InterfaceType", "X_AVM-DE_Port", "X_AVM-DE_Speed",
              "X_AVM-DE_Guest", "X_AVM-DE_Disallow"]
@@ -49,16 +51,23 @@ def _port(where, v, name) -> int:
 def http_read_refusal(path: str, params: dict) -> str | None:
     """Why a GET is not a read (it then goes through the plan op), or None."""
     p = path.lower().rstrip("/")
-    last = p.rsplit("/", 1)[-1]
-    if last == "data.lua":
+    segs = re.split(r"[/;]", p)                  # /data.lua/x and /data.lua;x may still reach the script
+    if "data.lua" in segs:
         return "data.lua answers POSTs and some pages change settings; send it as a plan {op:'http', method:'POST'}"
-    if last == "login_sid.lua":
+    if "login_sid.lua" in segs:
         return "login_sid.lua manages the session (the server logs in itself); use a plan {op:'http'} if you mean it"
     if "homeautoswitch" in p:
-        cmd = next((v for k, v in params.items() if k.lower() == "switchcmd"), "")
-        if not cmd.lower().startswith("get"):
+        cmds = [v for k, v in params.items() if k.lower() == "switchcmd"]
+        bad = [c for c in cmds if not c.lower().startswith("get")]           # two spellings would send two commands
+        if bad or not cmds:
+            cmd = bad[0] if bad else ""
             return (f"AHA switchcmd '{cmd[:40]}' is not a read (only get* commands are); send it as a plan "
                     "{op:'http', method:'GET', path:'/webservices/homeautoswitch.lua', params:{...}}")
+    if any(CHANGES.match(k) for k in params):
+        return "a parameter that applies or removes something; send it as a plan {op:'http', method:'GET'}"
+    if "query.lua" in segs and any(SECRET.search(v) for v in params.values()):
+        return ("query.lua answers under the name the caller picks, so a secret could not be recognised in the answer; "
+                "leave out the variable that looks like a password or key")
     return None
 
 
@@ -313,7 +322,7 @@ class Service:
                 raise ToolFailure(f"{where}: {action} takes {acts[action]['in']}", cause=f"unknown: {sorted(extra)}", retry="no", stop="")
             cls = "delete" if re.search(r"(?i)delete|remove", action) else "change"
             return [{"op": "call", "cls": cls, "svc": svc, "action": action, "args": {k: str(v) for k, v in args.items()},
-                     "show": {"service": svc, "action": action, "args": args}}]
+                     "show": {"service": svc, "action": action, "args": mask_json(args)}}]
         if op == "http":
             method, path, base = str(ch.get("method") or "").upper(), ch.get("path"), ch.get("base") or "web"
             if method not in ("GET", "POST") or base not in ("web", "tr064"):
@@ -324,7 +333,7 @@ class Service:
                 raise ToolFailure(f"{where}: a GET takes params, not form", cause="", retry="no", stop="")
             words = [path, *params, *form, *(v for k, v in {**params, **form}.items() if k.lower() in CMD_KEYS)]
             cls = "delete" if any(REMOVES.search(w) for w in words) else "change"
-            show = {"method": method, "base": base, "path": path, **({"params": params} if params else {}), **({"form": form} if form else {})}
+            show = {"method": method, "base": base, "path": path, **({"params": mask_json(params)} if params else {}), **({"form": mask_json(form)} if form else {})}
             return [{"op": "http", "cls": cls, "method": method, "base": base, "path": path, "params": params, "form": form, "show": show}]
         raise ToolFailure(f"{where}: unknown op '{op}'", cause="op is port-forward, port-forward-delete, wifi, block-internet, wake, "
                           "reconnect, reboot, call or http", retry="no", stop="")

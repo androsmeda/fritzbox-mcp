@@ -2,7 +2,8 @@
  - values under secret-named keys (exact names or *_token, *_password, ...),
  - secret values this process holds (registered, e.g. the API token), wherever they appear,
  - Bearer/Token header values,
- - the password in a URL's user:password@ part (postgresql://app:pw@db/x, redis://:pw@redis).
+ - the password in a URL's user:password@ part (postgresql://app:pw@db/x, redis://:pw@redis),
+ - a session id or token in a URL's query (/devicehostlist.lua?sid=...).
 Ordinary data such as a device named "secrets-vault" or a natural_key list must come through unchanged, because the
 model copies what it sees back into plans. redact_text is the aggressive variant for error bodies only.
 """
@@ -17,6 +18,7 @@ SECRET_TEXT = re.compile(r"(?i)((?:password|passwd|passphrase|secret|token|api[_
 BEARER = re.compile(r"(?i)\b(Bearer|Token)\s+(?!<hidden>)[A-Za-z0-9._~+/=-]{8,}")
 # scheme://[user]:password@ -> scheme://[user]:<hidden>@ ; the user name stays, it is useful and not secret
 URL_CREDS = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s:/@]*:)(?!<hidden>@)[^\s/@]+@")
+URL_QUERY = re.compile(r"(?i)([?&](?:sid|[\w.-]*(?:token|password|secret))=)(?!<hidden>)[^&\s\"'#<>]+")
 MASK = "<hidden>"
 _known: set[str] = set()
 
@@ -35,6 +37,7 @@ def scrub(s: str) -> str:
     for v in _known:
         s = s.replace(v, MASK)
     s = URL_CREDS.sub(lambda m: f"{m.group(1)}{MASK}@", s)
+    s = URL_QUERY.sub(lambda m: m.group(1) + MASK, s)
     return BEARER.sub(lambda m: f"{m.group(1)} {MASK}", s)
 
 
