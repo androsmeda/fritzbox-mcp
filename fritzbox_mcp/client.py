@@ -27,14 +27,23 @@ from .config import Config
 
 DEV_NS = "{urn:dslforum-org:device-1-0}"
 SVC_NS = "{urn:dslforum-org:service-1-0}"
-SECRET = re.compile(r"(?i)pass|psk|key(?!index)|secret|pin\b|wep|token")
-READ = re.compile(r"^(Get|X_AVM-DE_Get|X_Get)")
+SECRET = re.compile(r"(?i)pass|pwd|kennwort|psk|key(?!index)|secret|pin\b|wep|token")
+# GetConfigFile exports the whole configuration, encrypted with a password the caller picks: not a read
+READ = re.compile(r"^(Get|X_AVM-DE_Get|X_Get)(?!ConfigFile$)")
 NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 ARG = re.compile(r"^New[A-Za-z0-9_-]{1,64}$")
 EMPTY_SID = "0" * 16
 MAX_BODY = 100_000          # characters of an HTTP answer returned; the rest is cut and flagged
 TEXTUAL = re.compile(r"^(text/|application/(json|xml|javascript|x-javascript)|[^;]*\+(xml|json))")
-XML_SECRET = re.compile(r"<([A-Za-z_][\w.:-]*)(\s[^>]*)?>([^<]+)</\1>")
+XML_SECRET = re.compile(r"<([A-Za-z_][\w.:-]*)(\s[^>]*)?>((?:<!\[CDATA\[.*?\]\]>|[^<])+)</\1>", re.DOTALL)
+_STR = r"\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'"
+# name="value", "name": "value" and name = value in XML attributes, HTML and the scripts of a web page
+ASSIGN = re.compile(rf"(?<![\w.:/-])([\w.:/-]+)([\"']?\]?\s*[:=]\s*)({_STR}|[^\s\"'<>,;&}}]+)")
+# <input name="pskvalue" value="...">: the name and the value are two attributes of one tag
+TAG = re.compile(r"<[A-Za-z][^<>]*>")
+TAG_NAME = re.compile(r"(?i)\b(?:name|id)\s*=\s*[\"']?([^\"'\s>]+)")
+TAG_VALUE = re.compile(rf"(?i)(\b(?:value|content)\s*=\s*)({_STR}|[^\s>]+)")
+PAIR_NAMES, PAIR_VALUES = ("name", "id", "key"), ("value", "val")
 UPNP = {401: "invalid action", 402: "invalid arguments", 501: "action failed", 606: "not authorized (the user lacks the right)",
         713: "no such entry (index out of range)", 714: "no such entry", 718: "conflict: that port mapping already exists",
         820: "internal error"}
@@ -71,18 +80,35 @@ def check_fields(where: str, d) -> dict[str, str]:
     return out
 
 
-def _mask_json(o):
+def mask_json(o, secret: bool = False):
+    """Masks the values under secret-looking names, lists of them included, and the value of a {name, value} pair with
+    such a name. Objects below a secret-looking name are read by their own names."""
     if isinstance(o, dict):
-        return {k: (MASK if SECRET.search(str(k)) and v not in (None, "", False, 0) and not isinstance(v, (dict, list))
-                    else _mask_json(v)) for k, v in o.items()}
+        pair = next((v for k, v in o.items() if str(k).lower() in PAIR_NAMES and isinstance(v, str) and SECRET.search(v)), None)
+        return {k: mask_json(v, bool(SECRET.search(str(k))) or (pair is not None and str(k).lower() in PAIR_VALUES)) for k, v in o.items()}
     if isinstance(o, list):
-        return [_mask_json(x) for x in o]
-    return o
+        return [mask_json(x, secret) for x in o]
+    return MASK if secret and o not in (None, "", False, 0) else o
+
+
+def _mask_assign(m: re.Match) -> str:
+    name, sep, value = m.groups()
+    if not SECRET.search(name) or value in ('""', "''", "null", "true", "false"):
+        return m.group(0)
+    q = value[0] if value[0] in "\"'" else ""
+    return f"{name}{sep}{q}{MASK}{q}"
+
+
+def _mask_tag(m: re.Match) -> str:
+    tag = m.group(0)
+    name = TAG_NAME.search(tag)
+    return TAG_VALUE.sub(lambda v: f'{v.group(1)}"{MASK}"', tag) if name and SECRET.search(name.group(1)) else tag
 
 
 def _mask_text(t: str) -> str:
+    """The whole text at once: a caller that wants less cuts the masked text, never the raw one."""
     t = XML_SECRET.sub(lambda m: f"<{m.group(1)}{m.group(2) or ''}>{MASK}</{m.group(1)}>" if SECRET.search(m.group(1)) else m.group(0), t)
-    return redact_text(t)
+    return redact_text(ASSIGN.sub(_mask_assign, TAG.sub(_mask_tag, t)))
 
 
 def answer(r: httpx.Response) -> dict:
@@ -98,15 +124,18 @@ def answer(r: httpx.Response) -> dict:
     text = r.text
     if "json" in ctype or text.lstrip()[:1] in ("{", "["):
         try:
-            j = redact(_mask_json(json.loads(text)))
-            if len(json.dumps(j, ensure_ascii=False, default=str)) <= MAX_BODY:
+            j = redact(mask_json(json.loads(text.lstrip("\ufeff"))))
+            masked = json.dumps(j, ensure_ascii=False, default=str)
+            if len(masked) <= MAX_BODY:
                 out["json"] = j
                 return out
         except ValueError:
-            pass
-    out["body"] = _mask_text(text[:MAX_BODY])
-    if len(text) > MAX_BODY:
-        out["truncated"] = f"cut at {MAX_BODY} of {len(text)} characters"
+            masked = _mask_text(text)
+    else:
+        masked = _mask_text(text)
+    out["body"] = masked[:MAX_BODY]
+    if len(masked) > MAX_BODY:
+        out["truncated"] = f"cut at {MAX_BODY} of {len(masked)} characters"
     return out
 
 
