@@ -47,7 +47,7 @@ On fiber models, `GetCommonLinkProperties` reports the line as 1 Mbit/s. `fritzb
 
 An `http` op counts as a removal when `delete` or `remove` shows up in its path, in a `params` or `form` name, or in its `switchcmd`, `cmd` or `action` value. That's a best guess from AVM's naming, so read the request in the plan before you approve it.
 
-Removals need `FRITZ_MCP_DELETE=1`. Everything else needs only the apply, which your MCP client should ask you to approve. The plan warns when a change can cut the model's own connection (reboot, reconnect, Wi-Fi off) or hits a device listed in `FRITZ_MCP_KEY_HOSTS`. Every plan and apply goes to an audit log in the state directory.
+Removals need `FRITZ_MCP_DELETE=1`. Everything else needs only the apply, which your MCP client should ask you to approve. The plan warns when a change can cut the model's own connection (reboot, reconnect, Wi-Fi off) or hits a device listed in `FRITZ_MCP_KEY_HOSTS`. Port forwards and `reconnect` are refused if no WAN connection has been up since the server started. Every plan and apply goes to an audit log in the state directory.
 
 ## FRITZ!Box user
 

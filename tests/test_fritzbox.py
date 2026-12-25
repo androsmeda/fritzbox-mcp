@@ -100,6 +100,57 @@ def test_port_forward_add_replace_delete(mk, fake):
     assert [f["NewExternalPort"] for f in fake.forwards] == ["51820"]
 
 
+IP, PPP = "WANIPConnection", "WANPPPConnection"
+WAN_WRITES = [{"op": "port-forward", "external_port": 8443, "protocol": "TCP", "internal_client": "192.168.178.20"},
+              {"op": "port-forward-delete", "external_port": 51820, "protocol": "UDP"}, {"op": "reconnect"}]
+
+
+@pytest.mark.parametrize("wan, want", [({IP: "Connecting", PPP: "Connected"}, PPP), ({IP: "Connected"}, IP), ({PPP: "Connected"}, PPP)])
+def test_wan_uses_the_connected_service(mk, fake, wan, want):
+    fake.wan = wan
+    s = mk(delete=True)
+    st = s.status()
+    assert st["status"] == "success" and st["data"]["wan_service"] == want and st["data"]["public_ip"] == "203.0.113.7"
+    assert len(s.port_forwards()["data"]["items"]) == 1
+    go(s, s.plan(WAN_WRITES))
+    assert changes(fake) == [f"{want}:1 {a}" for a in ("AddPortMapping", "DeletePortMapping", "ForceTermination")]
+
+
+@pytest.mark.parametrize("wan, first", [({IP: "Connecting", PPP: "Disconnected"}, IP), ({PPP: "Connecting"}, PPP)])
+def test_wan_none_connected(mk, fake, wan, first):
+    fake.wan = wan
+    s = mk(delete=True)
+    st = s.status()
+    assert st["status"] == "warning" and st["data"]["wan_service"] == first
+    for ch in WAN_WRITES:
+        with pytest.raises(ToolFailure) as e:
+            s.plan([ch])
+        assert "no WAN connection is up" in e.value.summary
+    fake.wan = {IP: "Connecting", PPP: "Connected"}                  # the fallback was not remembered
+    assert s.status()["data"]["wan_service"] == PPP
+    fake.wan[PPP] = "Disconnected"                                   # the connected one is, also through a drop
+    assert s.status()["data"]["wan_service"] == PPP
+
+
+def test_wan_apply_refused_when_the_line_dropped(mk, fake):
+    fake.wan = {IP: "Connecting", PPP: "Connected"}
+    p = mk().plan([{"op": "reconnect"}])
+    fake.wan[PPP] = "Disconnected"
+    with pytest.raises(ToolFailure) as e:
+        mk().apply(p["data"]["plan_id"], p["data"]["expect"])        # a new Service has no remembered WAN service
+    assert "no WAN connection is up" in e.value.summary
+    assert not changes(fake)
+
+
+def test_wan_none_answering(mk, fake):
+    fake.wan = {}
+    s = mk()
+    for f in (s.status, s.port_forwards, lambda: s.plan([{"op": "reconnect"}])):
+        with pytest.raises(ToolFailure) as e:
+            f()
+        assert "no WAN connection service answered" in e.value.summary
+
+
 def test_delete_forward_drift(mk, fake):
     s = mk(delete=True)
     p = s.plan([{"op": "port-forward-delete", "external_port": 51820, "protocol": "UDP"}])

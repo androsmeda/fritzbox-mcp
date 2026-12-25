@@ -85,18 +85,27 @@ class Service:
             self._fritz = Fritz(self.cfg, self.transport)
         return self._fritz
 
-    def _wan(self) -> str:
-        """WANIPConnection on fibre/cable, WANPPPConnection on DSL: the one that answers."""
+    def _wan(self, write: bool = False) -> str:
+        """WANIPConnection on fibre/cable, WANPPPConnection on DSL. Some boxes answer on both, so the connected one wins,
+        and only that one is remembered. With none connected, reads get the first that answers and writes are refused."""
         if self._wan_svc is None:
+            first = None
             for s in ("WANIPConnection", "WANPPPConnection"):
                 try:
-                    self.fritz.call(s, "GetStatusInfo")
-                    self._wan_svc = s
-                    break
+                    st = self.fritz.call(s, "GetStatusInfo")
                 except ToolFailure:
                     continue
-            else:
+                if st.get("NewConnectionStatus") == "Connected":
+                    self._wan_svc = s
+                    return s
+                first = first or s
+            if first is None:
                 raise ToolFailure("no WAN connection service answered", cause="neither WANIPConnection nor WANPPPConnection", retry="no", stop="")
+            if write:
+                raise ToolFailure("no WAN connection is up, so it is unclear which service to change",
+                                  cause="neither WANIPConnection nor WANPPPConnection reports Connected", retry="no",
+                                  stop="wait until fritzbox_status shows Connected, then make a new plan")
+            return first
         return self._wan_svc
 
     def _list_path(self, action: str, key: str) -> bytes:
@@ -229,6 +238,7 @@ class Service:
     def _plan_one(self, where, ch, warnings) -> list[dict]:
         op = ch.get("op")
         if op in ("port-forward", "port-forward-delete"):
+            self._wan(write=True)  # the plan must compare with the service apply will change
             ext, proto = _port(where, ch.get("external_port"), "external_port"), _proto(where, ch.get("protocol"))
             cur = next((f for f in self._forwards() if f["external_port"] == ext and f["protocol"] == proto), None)
             if op == "port-forward-delete":
@@ -285,6 +295,7 @@ class Service:
                 raise ToolFailure(f"{where}: mac looks like AA:BB:CC:DD:EE:FF", cause="", retry="no", stop="")
             return [{"op": "wake", "cls": "change", "mac": mac.upper(), "show": {"mac": mac.upper()}}]
         if op == "reconnect":
+            self._wan(write=True)
             warnings.append(f"{where}: the internet drops for a few seconds and the public IP may change; tunnels and VPN peers reconnect")
             return [{"op": "reconnect", "cls": "change", "show": {}}]
         if op == "reboot":
@@ -347,12 +358,12 @@ class Service:
         f, k = self.fritz, o["op"]
         if k == "add-forward":
             w = o["want"]
-            f.call(self._wan(), "AddPortMapping", {"NewRemoteHost": "", "NewExternalPort": w["external_port"], "NewProtocol": w["protocol"],
+            f.call(self._wan(write=True), "AddPortMapping", {"NewRemoteHost": "", "NewExternalPort": w["external_port"], "NewProtocol": w["protocol"],
                                                     "NewInternalPort": w["internal_port"], "NewInternalClient": w["internal_client"],
                                                     "NewEnabled": int(w["enabled"]), "NewPortMappingDescription": w["description"],
                                                     "NewLeaseDuration": 0}, write=True)
         elif k == "delete-forward":
-            f.call(self._wan(), "DeletePortMapping", {"NewRemoteHost": "", "NewExternalPort": o["ext"], "NewProtocol": o["proto"]}, write=True)
+            f.call(self._wan(write=True), "DeletePortMapping", {"NewRemoteHost": "", "NewExternalPort": o["ext"], "NewProtocol": o["proto"]}, write=True)
         elif k == "wifi":
             f.call(o["svc"], "SetEnable", {"NewEnable": int(o["enable"])}, write=True)
         elif k == "block":
@@ -360,7 +371,7 @@ class Service:
         elif k == "wake":
             f.call("Hosts", "X_AVM-DE_WakeOnLANByMACAddress", {"NewMACAddress": o["mac"]}, write=True)
         elif k == "reconnect":
-            f.call(self._wan(), "ForceTermination", write=True)
+            f.call(self._wan(write=True), "ForceTermination", write=True)
         elif k == "reboot":
             f.call("DeviceConfig", "Reboot", write=True)
         elif k == "call":
