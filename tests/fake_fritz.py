@@ -13,7 +13,7 @@ USER, PASSWORD = "mcp", "fritz-pass-1234"
 WLAN_KEY = "supersecretwifikey99"
 
 SERVICES = ["DeviceInfo:1", "DeviceConfig:1", "LANHostConfigManagement:1", "WANCommonInterfaceConfig:1", "WANIPConnection:1",
-            "Hosts:1", "X_AVM-DE_HostFilter:1", "WLANConfiguration:1", "WLANConfiguration:2", "WLANConfiguration:3", "X_AVM-DE_Dect:1"]
+            "WANPPPConnection:1", "Hosts:1", "X_AVM-DE_HostFilter:1", "WLANConfiguration:1", "WLANConfiguration:2", "WLANConfiguration:3", "X_AVM-DE_Dect:1"]
 URL_SID = "sid=0123456789abcdef"
 AIN = "087610000001"
 ACTIONS = {"DeviceConfig:1": {"Reboot": ([], []), "X_AVM-DE_CreateUrlSID": ([], ["NewX_AVM-DE_UrlSID"])},
@@ -63,6 +63,7 @@ def _fault(code, desc):
 class FakeFritz:
     def __init__(self):
         self.calls: list[tuple[str, dict]] = []
+        self.wan = {"WANIPConnection": "Connected"}  # service: status; a service that is not here answers with a fault
         self.forwards = [{"NewExternalPort": "51820", "NewProtocol": "UDP", "NewInternalClient": "192.168.178.20", "NewInternalPort": "51820",
                           "NewEnabled": "1", "NewPortMappingDescription": "WireGuard", "NewRemoteHost": ""}]
         self.wlan = {1: {"NewSSID": "Home", "NewEnable": "1"}, 2: {"NewSSID": "Home 5G", "NewEnable": "1"}, 3: {"NewSSID": "Guest", "NewEnable": "0"}}
@@ -159,11 +160,11 @@ class FakeFritz:
         svc = name.split(":")[0]
         if svc == "DeviceInfo" and action == "GetInfo":
             return _soap(action, st, {"NewModelName": "FRITZ!Box 5590 Fiber", "NewSoftwareVersion": "256.08.00", "NewUpTime": "7200"})
-        if svc == "WANIPConnection":
+        if svc in self.wan:
             if action == "GetStatusInfo":
-                return _soap(action, st, {"NewConnectionStatus": "Connected"})
+                return _soap(action, st, {"NewConnectionStatus": self.wan[svc]})
             if action == "GetExternalIPAddress":
-                return _soap(action, st, {"NewExternalIPAddress": "203.0.113.7"})
+                return _soap(action, st, {"NewExternalIPAddress": "203.0.113.7" if self.wan[svc] == "Connected" else ""})
             if action == "GetPortMappingNumberOfEntries":
                 return _soap(action, st, {"NewPortMappingNumberOfEntries": str(len(self.forwards))})
             if action == "GetGenericPortMappingEntry":
