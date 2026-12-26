@@ -12,6 +12,6 @@ permissions:
 
 jobs:
   baseline:
-    uses: androsmeda/ci/.github/workflows/baseline.yml@main
+    uses: androsmeda/ci/.github/workflows/baseline.yml@585ea08cb677e49bf3d4d33cb6f7c684e21e598d  # main
     with:
       test-command: ""
